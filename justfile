@@ -82,6 +82,10 @@ ble-dfu version="v3.4.0":
     {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/make_app_update.py --build-dir {{ build_dir }}
     {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/ble_dfu.py --image {{ build_dir }}/dfu/app_update.bin {{ ble_dfu_ble_args }} --skip-pair
 
+# BLE stress: SMP upload (no swap) while the log stream floods. just ble-stress --period 0 = baseline
+ble-stress version="v3.4.0" *args:
+    {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/ble_stress.py {{ args }}
+
 # Interactive shell over BLE NUS (laptop link). Extra args: just nus --addr AA:BB:CC:DD:EE:FF
 nus *args:
     {{ py }} {{ app_dir }}/scripts/nus_shell.py {{ args }}

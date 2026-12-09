@@ -17,6 +17,7 @@
 #include <zephyr/logging/log_output.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/ring_buffer.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <bluetooth/services/nus.h>
@@ -362,8 +363,51 @@ static int cmd_blelog_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* Stress helper: one INF line every period_ms, count times (period 0 stops). */
+static uint32_t flood_period_ms;
+static uint32_t flood_left;
+static void flood_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(flood_work, flood_handler);
+
+static void flood_handler(struct k_work *work)
+{
+	if (flood_left == 0 || flood_period_ms == 0) {
+		return;
+	}
+	flood_left--;
+	LOG_INF("flood %u left, uptime %u ms, padding to a typical line length", flood_left,
+		k_uptime_get_32());
+	k_work_reschedule(&flood_work, K_MSEC(flood_period_ms));
+}
+
+static int cmd_blelog_flood(const struct shell *sh, size_t argc, char **argv)
+{
+	flood_period_ms = strtoul(argv[1], NULL, 0);
+	flood_left = (argc > 2) ? strtoul(argv[2], NULL, 0) : UINT32_MAX;
+	if (flood_period_ms == 0) {
+		k_work_cancel_delayable(&flood_work);
+		shell_print(sh, "flood stopped");
+		return 0;
+	}
+	k_work_reschedule(&flood_work, K_NO_WAIT);
+	shell_print(sh, "flood every %u ms", flood_period_ms);
+	return 0;
+}
+
+static int cmd_blelog_reset(const struct shell *sh, size_t argc, char **argv)
+{
+	atomic_clear(&log_msgs);
+	atomic_clear(&log_sent);
+	atomic_clear(&log_dropped);
+	shell_print(sh, "counters reset");
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(blelog_cmds,
 	SHELL_CMD(ping, NULL, "Emit one INF log line", cmd_blelog_ping),
+	SHELL_CMD_ARG(flood, NULL, "<period_ms> [count]: periodic INF lines (0 stops)",
+		      cmd_blelog_flood, 2, 1),
+	SHELL_CMD(reset, NULL, "Reset log stream counters", cmd_blelog_reset),
 	SHELL_CMD(status, NULL, "Log stream stats", cmd_blelog_status),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(blelog, &blelog_cmds, "BLE log stream", NULL);
