@@ -1,5 +1,6 @@
 #include "flpr_ipc.h"
 #include "sleep_shell.h"
+#include "ble_multi.h"
 
 #include <zephyr/kernel.h>
 #include <zephyr/dfu/mcuboot.h>
@@ -74,6 +75,10 @@ static void adv_work_handler(struct k_work *work)
 {
 	int err = bt_le_adv_start(adv_param, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
 
+	/* -EALREADY: still advertising; -ENOMEM: all CONFIG_BT_MAX_CONN slots used. */
+	if (err == -EALREADY || err == -ENOMEM) {
+		return;
+	}
 	if (err) {
 		printk("Advertising failed to start (err %d)\n", err);
 		return;
@@ -87,17 +92,31 @@ static void advertising_start(void)
 	k_work_submit(&adv_work);
 }
 
+static void count_conn(struct bt_conn *conn, void *data)
+{
+	struct bt_conn_info info;
+
+	if (!bt_conn_get_info(conn, &info) && info.state == BT_CONN_STATE_CONNECTED) {
+		(*(int *)data)++;
+	}
+}
+
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
+	int still_connected = 0;
+
 	printk("Disconnected, reason 0x%02x %s\n", reason, bt_hci_err_to_str(reason));
 
-	dk_set_led_off(CON_STATUS_LED);
+	bt_conn_foreach(BT_CONN_TYPE_LE, count_conn, &still_connected);
+	if (still_connected == 0) {
+		dk_set_led_off(CON_STATUS_LED);
+	}
 
 	if (conn == mds_conn) {
 		mds_conn = NULL;
 	}
-	/* Do not restart advertising here: with CONFIG_BT_MAX_CONN=1 the conn
-	 * object is still held until recycled_cb(). That is where we advertise.
+	/* Do not restart advertising here: the conn object is still held until
+	 * recycled_cb(). That is where we advertise again.
 	 */
 }
 
@@ -121,6 +140,9 @@ static void connected(struct bt_conn *conn, uint8_t conn_err)
 	printk("Connected %s\n", addr);
 
 	dk_set_led_on(CON_STATUS_LED);
+
+	/* Keep advertising while a slot is free (phone + laptop, CONFIG_BT_MAX_CONN). */
+	advertising_start();
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -333,6 +355,11 @@ int main(void)
 				printk("Failed to load settings (err %d)\n", err);
 				return 0;
 			}
+		}
+
+		err = ble_multi_init();
+		if (err) {
+			printk("BLE multi-service init failed (err %d)\n", err);
 		}
 
 		bt_id_get(addrs, &id_count);

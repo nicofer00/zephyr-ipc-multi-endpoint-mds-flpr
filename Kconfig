@@ -1,0 +1,11 @@
+# Application Kconfig (sourced by Zephyr when present in the app directory).
+
+config APP_DEVWALL
+	bool "Lock the NUS shell behind 'devwall unlock'"
+	help
+	  When set, the NUS shell starts locked. Running "devwall unlock" (for
+	  example through MCUmgr SMP shell exec) opens a 60 s window in which the
+	  first connection that writes NUS RX gets the shell. When unset, the first
+	  NUS writer always claims the shell.
+
+source "Kconfig.zephyr"

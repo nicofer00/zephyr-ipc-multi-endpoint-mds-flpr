@@ -82,6 +82,10 @@ ble-dfu version="v3.4.0":
     {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/make_app_update.py --build-dir {{ build_dir }}
     {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/ble_dfu.py --image {{ build_dir }}/dfu/app_update.bin {{ ble_dfu_ble_args }} --skip-pair
 
+# Interactive shell over BLE NUS (laptop link). Extra args: just nus --addr AA:BB:CC:DD:EE:FF
+nus *args:
+    {{ py }} {{ app_dir }}/scripts/nus_shell.py {{ args }}
+
 # SBOM for CVE scanners (grype / GitLab): pristine build → west ncs-sbom (per sysbuild
 # domain, PURLs/CPEs) → syft merge to build/sbom/spdx.json.
 # Needs `syft` on PATH (Chocolatey) or: python -m pip install -r scripts/requirements-sbom.txt
