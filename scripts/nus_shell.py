@@ -42,6 +42,11 @@ async def run(args: argparse.Namespace) -> int:
             loop.call_soon_threadsafe(lines.put_nowait, None)
 
     async with BleakClient(target) as client:
+        try:
+            # With the dev wall on, only an encrypted link may claim the shell.
+            await client.pair()
+        except Exception as e:
+            print(f"pair: {e}", file=sys.stderr)
         print(f"Connected to {client.address}. Press Enter for a prompt.", file=sys.stderr)
         await client.start_notify(
             NUS_TX, lambda _h, data: (sys.stdout.write(data.decode(errors="replace")),

@@ -17,8 +17,14 @@
 #include <zephyr/logging/log_output.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/ring_buffer.h>
+#include <zephyr/random/random.h>
+#include <zephyr/sys/util.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(CONFIG_APP_DEVWALL_SIGNED)
+#include <psa/crypto.h>
+#endif
 
 #include <bluetooth/services/nus.h>
 #include <shell/shell_bt_nus.h>
@@ -246,7 +252,9 @@ static bool write_authorize(struct bt_conn *conn, const struct bt_gatt_attr *att
 	k_mutex_lock(&nus_lock, K_FOREVER);
 	if (nus_conn == conn) {
 		ok = true;
-	} else if (nus_conn == NULL && claim_open()) {
+	} else if (nus_conn == NULL && claim_open() &&
+		   (!IS_ENABLED(CONFIG_APP_DEVWALL) || bt_conn_get_security(conn) >= BT_SECURITY_L2)) {
+		/* With the wall on, only an encrypted (bonded) link may claim. */
 		/* First NUS write while the wall is open claims the shell. */
 		nus_conn = bt_conn_ref(conn);
 		shell_bt_nus_enable(conn);
@@ -310,8 +318,71 @@ int ble_multi_init(void)
 /* Shell commands                                                            */
 /* ------------------------------------------------------------------------ */
 
+#if defined(CONFIG_APP_DEVWALL_SIGNED)
+/* Challenge-response: unlock needs HMAC-SHA256(key, nonce) for the last
+ * "devwall challenge" nonce. Each nonce is single use.
+ */
+static uint8_t wall_nonce[16];
+static bool wall_nonce_valid;
+
+static int cmd_devwall_challenge(const struct shell *sh, size_t argc, char **argv)
+{
+	char hex[2 * sizeof(wall_nonce) + 1];
+
+	if (sys_csrand_get(wall_nonce, sizeof(wall_nonce))) {
+		return -EIO;
+	}
+	wall_nonce_valid = true;
+	bin2hex(wall_nonce, sizeof(wall_nonce), hex, sizeof(hex));
+	shell_print(sh, "%s", hex);
+	return 0;
+}
+
+static bool unlock_mac_ok(const char *mac_hex)
+{
+	uint8_t key[32];
+	uint8_t mac[32];
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_key_id_t id;
+	psa_status_t st;
+
+	if (!wall_nonce_valid) {
+		return false;
+	}
+	wall_nonce_valid = false;
+
+	if (hex2bin(CONFIG_APP_DEVWALL_KEY, strlen(CONFIG_APP_DEVWALL_KEY), key, sizeof(key)) !=
+		    sizeof(key) ||
+	    hex2bin(mac_hex, strlen(mac_hex), mac, sizeof(mac)) != sizeof(mac) ||
+	    psa_crypto_init() != PSA_SUCCESS) {
+		return false;
+	}
+
+	psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+	psa_set_key_bits(&attr, 256);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
+	psa_set_key_algorithm(&attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
+	st = psa_import_key(&attr, key, sizeof(key), &id);
+	memset(key, 0, sizeof(key));
+	if (st != PSA_SUCCESS) {
+		return false;
+	}
+	st = psa_mac_verify(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), wall_nonce, sizeof(wall_nonce),
+			    mac, sizeof(mac));
+	psa_destroy_key(id);
+
+	return st == PSA_SUCCESS;
+}
+#endif /* CONFIG_APP_DEVWALL_SIGNED */
+
 static int cmd_devwall_unlock(const struct shell *sh, size_t argc, char **argv)
 {
+#if defined(CONFIG_APP_DEVWALL_SIGNED)
+	if (argc < 2 || !unlock_mac_ok(argv[1])) {
+		shell_error(sh, "denied: run 'devwall challenge', then 'devwall unlock <hmac>'");
+		return -EACCES;
+	}
+#endif
 	k_mutex_lock(&nus_lock, K_FOREVER);
 	claim_until = k_uptime_get() + DEVWALL_CLAIM_WINDOW_MS;
 	k_mutex_unlock(&nus_lock);
@@ -341,7 +412,13 @@ static int cmd_devwall_status(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(devwall_cmds,
+#if defined(CONFIG_APP_DEVWALL_SIGNED)
+	SHELL_CMD(challenge, NULL, "Print a one-time nonce for unlock", cmd_devwall_challenge),
+	SHELL_CMD_ARG(unlock, NULL, "<hmac-sha256 hex>: open a NUS shell claim window",
+		      cmd_devwall_unlock, 2, 0),
+#else
 	SHELL_CMD(unlock, NULL, "Open a NUS shell claim window", cmd_devwall_unlock),
+#endif
 	SHELL_CMD(lock, NULL, "Unbind and lock the NUS shell", cmd_devwall_lock),
 	SHELL_CMD(status, NULL, "Show NUS shell wall state", cmd_devwall_status),
 	SHELL_SUBCMD_SET_END);

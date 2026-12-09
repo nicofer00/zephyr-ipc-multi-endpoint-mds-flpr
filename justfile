@@ -86,6 +86,10 @@ ble-dfu version="v3.4.0":
 ble-stress version="v3.4.0" *args:
     {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/ble_stress.py {{ args }}
 
+# Signed devwall unlock over SMP. just devwall-unlock v3.4.0 --ble AA:.. --passkey 123456
+devwall-unlock version="v3.4.0" *args:
+    {{ launch }} {{ version }} {{ py }} {{ app_dir }}/scripts/devwall_unlock.py {{ args }}
+
 # Interactive shell over BLE NUS (laptop link). Extra args: just nus --addr AA:BB:CC:DD:EE:FF
 nus *args:
     {{ py }} {{ app_dir }}/scripts/nus_shell.py {{ args }}

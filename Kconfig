@@ -8,4 +8,31 @@ config APP_DEVWALL
 	  first connection that writes NUS RX gets the shell. When unset, the first
 	  NUS writer always claims the shell.
 
+config APP_DEVWALL_SIGNED
+	bool "Require an HMAC-SHA256 challenge-response for devwall unlock"
+	depends on APP_DEVWALL
+	select PSA_WANT_ALG_HMAC
+	select PSA_WANT_KEY_TYPE_HMAC
+	select PSA_WANT_ALG_SHA_256
+	help
+	  "devwall challenge" prints a one-time 16-byte nonce; "devwall unlock
+	  <hex>" must carry HMAC-SHA256(APP_DEVWALL_KEY, nonce). Compute it with
+	  scripts/devwall_unlock.py.
+
+config APP_DEVWALL_KEY
+	string "devwall HMAC-SHA256 key (64 hex chars)"
+	depends on APP_DEVWALL_SIGNED
+	help
+	  SECRET. prj.conf carries a published development key; production
+	  builds must override it from an uncommitted secrets.conf (see
+	  secrets.conf.example).
+
+config APP_BLE_PASSKEY
+	int "Static BLE pairing passkey (6 digits)"
+	range 0 999999
+	default 123456
+	help
+	  SECRET. Peers type this when pairing; SMP needs the resulting
+	  authenticated link. The default is a published development value.
+
 source "Kconfig.zephyr"

@@ -185,7 +185,27 @@ static void auth_cancel(struct bt_conn *conn)
 	printk("Pairing cancelled: %s\n", addr);
 }
 
+/* Static passkey: the device has no display, so the peer types the passkey
+ * the product owner gave it. Passkey entry gives an authenticated (L3) link,
+ * which SMP requires (CONFIG_MCUMGR_TRANSPORT_BT_PERM_RW_AUTHEN).
+ */
+static uint32_t app_passkey(struct bt_conn *conn)
+{
+	ARG_UNUSED(conn);
+	return CONFIG_APP_BLE_PASSKEY;
+}
+
+/* Never prints the passkey: it is the shared secret. */
+static void auth_passkey_display(struct bt_conn *conn, unsigned int passkey)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(passkey);
+	printk("Pairing: enter the device passkey on the peer\n");
+}
+
 static struct bt_conn_auth_cb conn_auth_callbacks = {
+	.app_passkey = app_passkey,
+	.passkey_display = auth_passkey_display,
 	.cancel = auth_cancel,
 };
 

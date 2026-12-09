@@ -9,3 +9,7 @@ __pycache__/
 .west/
 build/
 
+
+# Real keys: never commit (see secrets.conf.example)
+secrets.conf
+*.key
