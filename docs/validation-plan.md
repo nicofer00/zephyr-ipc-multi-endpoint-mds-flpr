@@ -29,7 +29,27 @@ from two different centrals.
 | BLE OTA 924 kB, swap and reboot, services intact afterwards | pass |
 | `just ble-stress`: OTA while logs flood | 15.8 KiB/s with no flood; 14.2–14.6 KiB/s with a log every 20 ms, 0 B dropped; 9–10.5 KiB/s with a log every 5 ms (logs ~20 KB/s), ≤24 B dropped |
 
-Two findings from that run need checking on phones:
+### Phone session (iPhone, iOS nRF Connect Device Manager + nRF Connect, 2026-12-10)
+
+Link A was the iPhone and link B was the Windows laptop, with both links up together (C1).
+
+| Test | Result |
+|---|---|
+| A1 passkey pairing | pass: security level 4, bonded |
+| A2 SMP shell | pass. iOS Device Manager has no Shell tab (Device/Echo, Image, Files, Diagnostics only); use the **MCUmgr shell in nRF Connect for iOS**, on the peripheral screen below the RSSI chart and device info. iOS auto-capitalisation (`Devwall`) causes "command not found": type commands in lowercase |
+| A3 log stream | pass: `blelog ping` received as UTF-8 |
+| W1 laptop NUS locked while the phone is connected | pass: *Insufficient Authorization* |
+| W2/W3 signed unlock from the phone → laptop claims the shell | pass: laptop bound 2 s after the unlock; the phone's log stream showed `NUS shell bound to conn …` |
+| A4/A6/L1 Device Manager OTA (Confirm only) of 924 kB, with `blelog flood 20` streaming to the phone and the laptop shell polled every 10 s | pass: swap to 1.0.4, logs kept streaming during the upload. **3.80 kB/s average** (the laptop alone reached 14–16 KiB/s). Laptop shell: 37/38 replies in 0.07–0.33 s, one 5 s timeout |
+| C5 reconnect after reboot | Phone does not auto-reconnect (Device Manager behaviour); a manual reconnect needs no re-pairing |
+| A5 MDS → Memfault | pass: 22 chunks / 5 kB uploaded through Device Manager Diagnostics, including two coredumps from the crash button (silkscreen "Button 3" = `DK_BTN4` = divide by zero) |
+| Unexplained | Once, with both links up, one link dropped with reason **0x22** (LL response timeout); the log doesn't say which. Not reproduced during the OTA |
+
+| Baseline OTA: phone only, no log subscription, no laptop link, Device Manager Confirm only | **13.01 kB/s** average |
+
+The iPhone itself manages 13 kB/s, so the drop to 3.8 kB/s in A6 came from the log stream (`blelog flood 20`, ~5 KB/s on the same link) and/or the second link. Logs carry no priority below SMP today, so they take a large share of the airtime. Still to do: run the two loads separately (flood only, laptop only) to split the cost. Then decide whether to pause or rate-limit the log stream during image upload (see section 5).
+
+Two findings from the laptop run need checking on phones:
 - Windows used a 45 ms connection interval. Throughput was limited by the
   interval, not by the TX buffers (raising them from 3 to 10 changed nothing).
   Phones usually pick 15–30 ms.
@@ -43,7 +63,7 @@ Two findings from that run need checking on phones:
 | Role | Tool | Used for |
 |---|---|---|
 | Phone A (Android) and Phone B (iOS) | **nRF Connect Device Manager** (Nordic) | SMP DFU (Image tab), SMP shell (Shell tab), MDS → Memfault upload (Diagnostics / Logs and Stats tab) |
-| Same phones | **nRF Connect for Mobile** | Generic GATT: subscribe to the log characteristic, read the service list, check the MTU and PHY |
+| Same phones | **nRF Connect for Mobile** | Generic GATT (log characteristic notify, service list, MTU/PHY). On iOS it also has the **MCUmgr shell** (peripheral screen, below the RSSI chart) |
 | Optional | nRF Toolbox (UART profile) | Second NUS client, for negative tests |
 | Laptop | `just nus`, `just devwall-unlock`, `just ble-stress` | NUS shell, signed unlock, laptop-side stress |
 | Board | nRF54LM20 DK, PPK2 optional | DUT, plus current for idle vs two links |
@@ -91,7 +111,7 @@ interval/PHY/MTU from nRF Connect, the pass/fail result, and the
 | # | App | Steps | Pass criteria |
 |---|---|---|---|
 | A1 | Device Manager | Connect, enter passkey `123456` (dev key) | Bond created, security level 4 (check on CDC0: `Security changed … level 4`) |
-| A2 | Device Manager → Shell | `kernel uptime`, `devwall status` | Output shown in the app |
+| A2 | Device Manager → Shell (Android) / nRF Connect → MCUmgr shell (iOS) | `kernel uptime`, `devwall status` | Output shown in the app |
 | A3 | nRF Connect for Mobile | Enable notify on `8e7f1a51…`, then send `blelog ping` from the Device Manager shell | A `<inf> ble_multi: blelog ping` line arrives |
 | A4 | Device Manager → Image | Upload `build/dfu/app_update.bin` (B3), Test then Confirm | Swap and reboot; new version reported; bond kept |
 | A5 | Device Manager → Diagnostics | Press DK Button 3 and Button 2 (metrics and trace), wait | "Uploaded: N chunk(s)"; device visible in the Memfault UI with the B3 version (upload `zephyr.elf` symbols) |
@@ -102,7 +122,7 @@ interval/PHY/MTU from nRF Connect, the pass/fail result, and the
 | # | Steps | Pass criteria |
 |---|---|---|
 | W1 | B1 build, phone A connected. Laptop: `just nus`, type `help` | Write rejected (*Insufficient Authorization*) |
-| W2 | Phone, Device Manager shell: `devwall challenge` → nonce. Laptop: `python scripts/devwall_unlock.py --nonce <nonce>` → MAC. Phone shell: `devwall unlock <mac>` | "NUS shell claim open for 60 s" |
+| W2 | Phone, SMP shell (see A2): `devwall challenge` → nonce. Laptop: `python scripts/devwall_unlock.py --nonce <nonce>` → MAC. Phone shell: `devwall unlock <mac>` | "NUS shell claim open for 60 s" |
 | W3 | Within 60 s, press Enter in `just nus` | `bt_nus:~$` prompt; `devwall status` shows `bound:yes claim:closed` |
 | W4 | nRF Toolbox UART on a second phone (or the same phone) writes NUS | Rejected; the laptop shell keeps working |
 | W5 | Laptop-only flow: `just devwall-unlock v3.4.0 --ble <addr> --passkey 123456`, then `just nus` | Same as W3 without a phone |
