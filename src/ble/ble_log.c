@@ -1,11 +1,8 @@
 /*
- * Concurrent BLE services on top of SMP (OTA + shell) and MDS:
- *  - Log stream: custom GATT notify service fed by a log backend.
- *  - NUS shell: bound to exactly one connection; writes from others rejected.
- *  - Developer wall: with CONFIG_APP_DEVWALL the NUS shell stays locked until
- *    "devwall unlock" (e.g. via SMP shell exec) opens a claim window.
+ * Log stream: a custom GATT notify service fed by a non-autostart log backend.
+ * Paused while an MCUmgr image upload runs, so DFU keeps the link.
  */
-#include "ble_multi.h"
+#include "ble_internal.h"
 
 #include <zephyr/kernel.h>
 #include <zephyr/bluetooth/conn.h>
@@ -15,23 +12,15 @@
 #include <zephyr/logging/log_backend.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/logging/log_output.h>
+#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
+#include <zephyr/mgmt/mcumgr/grp/img_mgmt/img_mgmt_callbacks.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/ring_buffer.h>
-#include <zephyr/random/random.h>
 #include <zephyr/sys/util.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
-#include <psa/crypto.h>
-#endif
-
-#include <bluetooth/services/nus.h>
-#include <shell/shell_bt_nus.h>
-
-LOG_MODULE_REGISTER(ble_multi, LOG_LEVEL_INF);
-
-#define DEVWALL_CLAIM_WINDOW_MS 60000
+LOG_MODULE_REGISTER(ble_log, LOG_LEVEL_INF);
 
 /* ------------------------------------------------------------------------ */
 /* Log stream service                                                        */
@@ -164,6 +153,63 @@ static int log_line_out(uint8_t *data, size_t length, void *ctx)
 	return length;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Pause during image upload                                                 */
+/* ------------------------------------------------------------------------ */
+
+/* Log notifies share the link with SMP: on the phone they cut OTA from
+ * 13 kB/s to ~4 kB/s. While an upload runs, log lines are dropped (counted in
+ * log_paused) instead of queued. A peer that vanishes mid-upload sends no
+ * STOPPED event, so the pause also ends after DFU_IDLE_TIMEOUT without chunks.
+ */
+#define DFU_IDLE_TIMEOUT K_SECONDS(5)
+
+static atomic_t dfu_active;
+static atomic_t log_paused;
+
+static void dfu_idle_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (atomic_cas(&dfu_active, 1, 0)) {
+		LOG_INF("log stream resumed (upload idle)");
+	}
+}
+static K_WORK_DELAYABLE_DEFINE(dfu_idle_work, dfu_idle_handler);
+
+static enum mgmt_cb_return dfu_event(uint32_t event, enum mgmt_cb_return prev_status,
+				     int32_t *rc, uint16_t *group, bool *abort_more, void *data,
+				     size_t data_size)
+{
+	switch (event) {
+	case MGMT_EVT_OP_IMG_MGMT_DFU_STARTED:
+		if (atomic_cas(&dfu_active, 0, 1)) {
+			/* Drop what is queued too: it would compete with the first chunks. */
+			K_SPINLOCK(&log_ring_lock) {
+				ring_buf_reset(&log_ring);
+			}
+		}
+		__fallthrough;
+	case MGMT_EVT_OP_IMG_MGMT_DFU_CHUNK_WRITE_COMPLETE:
+		k_work_reschedule(&dfu_idle_work, DFU_IDLE_TIMEOUT);
+		break;
+	default: /* PENDING (upload done) or STOPPED (error) */
+		k_work_cancel_delayable(&dfu_idle_work);
+		if (atomic_cas(&dfu_active, 1, 0)) {
+			LOG_INF("log stream resumed (upload %s)",
+				event == MGMT_EVT_OP_IMG_MGMT_DFU_PENDING ? "done" : "stopped");
+		}
+		break;
+	}
+	return MGMT_CB_OK;
+}
+
+static struct mgmt_callback dfu_cb = {
+	.callback = dfu_event,
+	.event_id = MGMT_EVT_OP_IMG_MGMT_DFU_STARTED | MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED |
+		    MGMT_EVT_OP_IMG_MGMT_DFU_PENDING |
+		    MGMT_EVT_OP_IMG_MGMT_DFU_CHUNK_WRITE_COMPLETE,
+};
+
 static uint8_t log_out_buf[128];
 LOG_OUTPUT_DEFINE(ble_log_output, log_line_out, log_out_buf, sizeof(log_out_buf));
 
@@ -188,6 +234,10 @@ static void ble_log_process(const struct log_backend *const backend, union log_m
 	ARG_UNUSED(backend);
 
 	if (log_panic_mode || !atomic_get(&log_subscribed) || source_is_bt(msg)) {
+		return;
+	}
+	if (atomic_get(&dfu_active)) {
+		atomic_inc(&log_paused);
 		return;
 	}
 
@@ -218,211 +268,15 @@ static const struct log_backend_api ble_log_api = {
 /* Not autostart: autostart backends get CONFIG_LOG_RUNTIME_DEFAULT_LEVEL (WRN here). */
 LOG_BACKEND_DEFINE(ble_log_backend, ble_log_api, false);
 
-/* ------------------------------------------------------------------------ */
-/* NUS shell binding + developer wall                                        */
-/* ------------------------------------------------------------------------ */
-
-static K_MUTEX_DEFINE(nus_lock);
-static struct bt_conn *nus_conn;
-/* Uptime (ms) until which a NUS claim is accepted; INT64_MAX = always open. */
-static int64_t claim_until;
-
-static bool claim_open(void)
+void ble_log_init(void)
 {
-	return k_uptime_get() < claim_until;
-}
-
-static void nus_unbind_locked(void)
-{
-	if (nus_conn) {
-		shell_bt_nus_disable();
-		bt_conn_unref(nus_conn);
-		nus_conn = NULL;
-	}
-}
-
-static bool write_authorize(struct bt_conn *conn, const struct bt_gatt_attr *attr)
-{
-	bool ok;
-
-	if (bt_uuid_cmp(attr->uuid, BT_UUID_NUS_RX) != 0) {
-		return true;
-	}
-
-	k_mutex_lock(&nus_lock, K_FOREVER);
-	if (nus_conn == conn) {
-		ok = true;
-	} else if (nus_conn == NULL && claim_open() &&
-		   (!IS_ENABLED(CONFIG_APP_DEVWALL) || bt_conn_get_security(conn) >= BT_SECURITY_L2)) {
-		/* With the wall on, only an encrypted (bonded) link may claim. */
-		/* First NUS write while the wall is open claims the shell. */
-		nus_conn = bt_conn_ref(conn);
-		shell_bt_nus_enable(conn);
-		if (IS_ENABLED(CONFIG_APP_DEVWALL)) {
-			claim_until = 0;
-		}
-		LOG_INF("NUS shell bound to conn %p", (void *)conn);
-		ok = true;
-	} else {
-		ok = false;
-	}
-	k_mutex_unlock(&nus_lock);
-
-	return ok;
-}
-
-static const struct bt_gatt_authorization_cb gatt_auth_cb = {
-	.write_authorize = write_authorize,
-};
-
-static void disconnected(struct bt_conn *conn, uint8_t reason)
-{
-	ARG_UNUSED(reason);
-
-	k_mutex_lock(&nus_lock, K_FOREVER);
-	if (conn == nus_conn) {
-		nus_unbind_locked();
-		if (!IS_ENABLED(CONFIG_APP_DEVWALL)) {
-			claim_until = INT64_MAX;
-		}
-		LOG_INF("NUS shell unbound (disconnect)");
-	}
-	k_mutex_unlock(&nus_lock);
-}
-
-BT_CONN_CB_DEFINE(ble_multi_conn_cb) = {
-	.disconnected = disconnected,
-};
-
-int ble_multi_init(void)
-{
-	int err;
-
-	claim_until = IS_ENABLED(CONFIG_APP_DEVWALL) ? 0 : INT64_MAX;
-
-	err = shell_bt_nus_init();
-	if (err) {
-		return err;
-	}
-	/* Start the NUS shell instance unbound so its transport handler exists
-	 * before the first RX write arrives (output is discarded until bound).
-	 */
-	shell_bt_nus_enable(NULL);
-
+	mgmt_callback_register(&dfu_cb);
 	log_backend_enable(&ble_log_backend, NULL, LOG_LEVEL_INF);
-
-	return bt_gatt_authorization_cb_register(&gatt_auth_cb);
 }
 
 /* ------------------------------------------------------------------------ */
-/* Shell commands                                                            */
+/* blelog commands                                                           */
 /* ------------------------------------------------------------------------ */
-
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
-/* Challenge-response: unlock needs HMAC-SHA256(key, nonce) for the last
- * "devwall challenge" nonce. Each nonce is single use.
- */
-static uint8_t wall_nonce[16];
-static bool wall_nonce_valid;
-
-static int cmd_devwall_challenge(const struct shell *sh, size_t argc, char **argv)
-{
-	char hex[2 * sizeof(wall_nonce) + 1];
-
-	if (sys_csrand_get(wall_nonce, sizeof(wall_nonce))) {
-		return -EIO;
-	}
-	wall_nonce_valid = true;
-	bin2hex(wall_nonce, sizeof(wall_nonce), hex, sizeof(hex));
-	shell_print(sh, "%s", hex);
-	return 0;
-}
-
-static bool unlock_mac_ok(const char *mac_hex)
-{
-	uint8_t key[32];
-	uint8_t mac[32];
-	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-	psa_key_id_t id;
-	psa_status_t st;
-
-	if (!wall_nonce_valid) {
-		return false;
-	}
-	wall_nonce_valid = false;
-
-	if (hex2bin(CONFIG_APP_DEVWALL_KEY, strlen(CONFIG_APP_DEVWALL_KEY), key, sizeof(key)) !=
-		    sizeof(key) ||
-	    hex2bin(mac_hex, strlen(mac_hex), mac, sizeof(mac)) != sizeof(mac) ||
-	    psa_crypto_init() != PSA_SUCCESS) {
-		return false;
-	}
-
-	psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
-	psa_set_key_bits(&attr, 256);
-	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
-	psa_set_key_algorithm(&attr, PSA_ALG_HMAC(PSA_ALG_SHA_256));
-	st = psa_import_key(&attr, key, sizeof(key), &id);
-	memset(key, 0, sizeof(key));
-	if (st != PSA_SUCCESS) {
-		return false;
-	}
-	st = psa_mac_verify(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), wall_nonce, sizeof(wall_nonce),
-			    mac, sizeof(mac));
-	psa_destroy_key(id);
-
-	return st == PSA_SUCCESS;
-}
-#endif /* CONFIG_APP_DEVWALL_SIGNED */
-
-static int cmd_devwall_unlock(const struct shell *sh, size_t argc, char **argv)
-{
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
-	if (argc < 2 || !unlock_mac_ok(argv[1])) {
-		shell_error(sh, "denied: run 'devwall challenge', then 'devwall unlock <hmac>'");
-		return -EACCES;
-	}
-#endif
-	k_mutex_lock(&nus_lock, K_FOREVER);
-	claim_until = k_uptime_get() + DEVWALL_CLAIM_WINDOW_MS;
-	k_mutex_unlock(&nus_lock);
-	shell_print(sh, "NUS shell claim open for %d s: first NUS write binds it",
-		    DEVWALL_CLAIM_WINDOW_MS / 1000);
-	return 0;
-}
-
-static int cmd_devwall_lock(const struct shell *sh, size_t argc, char **argv)
-{
-	k_mutex_lock(&nus_lock, K_FOREVER);
-	nus_unbind_locked();
-	claim_until = 0;
-	k_mutex_unlock(&nus_lock);
-	shell_print(sh, "NUS shell locked");
-	return 0;
-}
-
-static int cmd_devwall_status(const struct shell *sh, size_t argc, char **argv)
-{
-	k_mutex_lock(&nus_lock, K_FOREVER);
-	shell_print(sh, "wall:%s bound:%s claim:%s",
-		    IS_ENABLED(CONFIG_APP_DEVWALL) ? "on" : "off", nus_conn ? "yes" : "no",
-		    claim_open() ? "open" : "closed");
-	k_mutex_unlock(&nus_lock);
-	return 0;
-}
-
-SHELL_STATIC_SUBCMD_SET_CREATE(devwall_cmds,
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
-	SHELL_CMD(challenge, NULL, "Print a one-time nonce for unlock", cmd_devwall_challenge),
-	SHELL_CMD_ARG(unlock, NULL, "<hmac-sha256 hex>: open a NUS shell claim window",
-		      cmd_devwall_unlock, 2, 0),
-#else
-	SHELL_CMD(unlock, NULL, "Open a NUS shell claim window", cmd_devwall_unlock),
-#endif
-	SHELL_CMD(lock, NULL, "Unbind and lock the NUS shell", cmd_devwall_lock),
-	SHELL_CMD(status, NULL, "Show NUS shell wall state", cmd_devwall_status),
-	SHELL_SUBCMD_SET_END);
-SHELL_CMD_REGISTER(devwall, &devwall_cmds, "NUS shell developer wall", NULL);
 
 static int cmd_blelog_ping(const struct shell *sh, size_t argc, char **argv)
 {
@@ -433,10 +287,12 @@ static int cmd_blelog_ping(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_blelog_status(const struct shell *sh, size_t argc, char **argv)
 {
-	shell_print(sh, "subscribed:%d msgs:%ld sent_bytes:%ld ring_used:%u dropped_bytes:%ld",
+	shell_print(sh, "subscribed:%d msgs:%ld sent_bytes:%ld ring_used:%u dropped_bytes:%ld "
+		    "dfu:%d paused_msgs:%ld",
 		    (int)atomic_get(&log_subscribed), (long)atomic_get(&log_msgs),
 		    (long)atomic_get(&log_sent), ring_buf_size_get(&log_ring),
-		    (long)atomic_get(&log_dropped));
+		    (long)atomic_get(&log_dropped), (int)atomic_get(&dfu_active),
+		    (long)atomic_get(&log_paused));
 	return 0;
 }
 
@@ -476,6 +332,7 @@ static int cmd_blelog_reset(const struct shell *sh, size_t argc, char **argv)
 	atomic_clear(&log_msgs);
 	atomic_clear(&log_sent);
 	atomic_clear(&log_dropped);
+	atomic_clear(&log_paused);
 	shell_print(sh, "counters reset");
 	return 0;
 }

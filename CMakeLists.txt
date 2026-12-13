@@ -10,7 +10,7 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 
 project(ipc_service)
 
-FILE(GLOB app_sources src/*.c)
+FILE(GLOB_RECURSE app_sources src/*.c)
 target_sources(app PRIVATE ${app_sources})
 
 zephyr_include_directories(include memfault_config)

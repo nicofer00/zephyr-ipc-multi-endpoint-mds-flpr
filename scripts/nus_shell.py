@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive Zephyr shell over BLE NUS (laptop side of src/ble_multi.c).
+"""Interactive Zephyr shell over BLE NUS (laptop side of src/ble/devwall.c).
 
 Lines you type are sent to NUS RX; NUS TX notifications are printed.
 With CONFIG_APP_DEVWALL=y run "devwall unlock" (e.g. SMP shell exec) first,

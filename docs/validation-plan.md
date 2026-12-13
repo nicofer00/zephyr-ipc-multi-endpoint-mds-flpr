@@ -8,7 +8,7 @@ regressions, under realistic load and with the security model in place:
 | A | Phone | SMP OTA, SMP shell, MDS (Memfault), log-stream notify |
 | B | Laptop | NUS interactive shell, unlocked through the developer wall |
 
-The firmware is `src/ble_multi.c` plus `src/main.c`, configured in `prj.conf` and
+The firmware is the `src/ble/` modules (`ble.c` core, `ble_log.c`, `devwall.c`, `ble_bas.c`) plus `src/main.c`, configured in `prj.conf` and
 `Kconfig`. Feasibility is proven when every **Must** test below passes on both
 an Android and an iOS phone, with the laptop link up the whole time.
 
@@ -47,7 +47,9 @@ Link A was the iPhone and link B was the Windows laptop, with both links up toge
 
 | Baseline OTA: phone only, no log subscription, no laptop link, Device Manager Confirm only | **13.01 kB/s** average |
 
-The iPhone itself manages 13 kB/s, so the drop to 3.8 kB/s in A6 came from the log stream (`blelog flood 20`, ~5 KB/s on the same link) and/or the second link. Logs carry no priority below SMP today, so they take a large share of the airtime. Still to do: run the two loads separately (flood only, laptop only) to split the cost. Then decide whether to pause or rate-limit the log stream during image upload (see section 5).
+The iPhone itself manages 13 kB/s, so the drop to 3.8 kB/s in A6 came from the log stream (`blelog flood 20`, ~5 KB/s on the same link) and/or the second link. Logs had no priority below SMP, so they took a large share of the airtime.
+
+**Fix (2026-12-13):** `src/ble/ble_log.c` now pauses the log stream while an image upload runs. It listens for MCUmgr image status events (`CONFIG_MCUMGR_GRP_IMG_STATUS_HOOKS`) and resumes when the upload finishes, fails, or sees no chunk for 5 s. Lines logged during the upload are dropped and counted in `blelog status` as `paused_msgs`. Laptop re-run (`just ble-stress --period 20`): **15.6 KiB/s** against the 15.8 KiB/s no-log baseline (14.2–14.6 KiB/s before the fix), 2,863 lines paused, and the stream resumed after the upload. Still to do: repeat A6 on the phone with the laptop link up, to check that the second link costs little on its own.
 
 Two findings from the laptop run need checking on phones:
 - Windows used a 45 ms connection interval. Throughput was limited by the
@@ -112,7 +114,7 @@ interval/PHY/MTU from nRF Connect, the pass/fail result, and the
 |---|---|---|---|
 | A1 | Device Manager | Connect, enter passkey `123456` (dev key) | Bond created, security level 4 (check on CDC0: `Security changed … level 4`) |
 | A2 | Device Manager → Shell (Android) / nRF Connect → MCUmgr shell (iOS) | `kernel uptime`, `devwall status` | Output shown in the app |
-| A3 | nRF Connect for Mobile | Enable notify on `8e7f1a51…`, then send `blelog ping` from the Device Manager shell | A `<inf> ble_multi: blelog ping` line arrives |
+| A3 | nRF Connect for Mobile | Enable notify on `8e7f1a51…`, then send `blelog ping` from the Device Manager shell | A `<inf> ble_log: blelog ping` line arrives |
 | A4 | Device Manager → Image | Upload `build/dfu/app_update.bin` (B3), Test then Confirm | Swap and reboot; new version reported; bond kept |
 | A5 | Device Manager → Diagnostics | Press DK Button 3 and Button 2 (metrics and trace), wait | "Uploaded: N chunk(s)"; device visible in the Memfault UI with the B3 version (upload `zephyr.elf` symbols) |
 | A6 | Both apps at once | Run A4 while A3 is streaming and `blelog flood 20` runs (from the Device Manager shell, before starting the upload) | OTA completes; `blelog status` shows `dropped_bytes` near 0; time ≤ 1.5× baseline |
