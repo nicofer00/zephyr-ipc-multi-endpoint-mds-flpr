@@ -17,10 +17,13 @@ config IPC_CHANNEL_INIT_PRIORITY
 
 config IPC_CHANNEL_THREAD_STACK_SIZE
 	int "IPC channel open thread stack size"
-	default 1024
+	default 512
 	help
 	  Thread that opens the IPC instance and registers the endpoints
-	  after boot (registration may block until the link is up).
+	  after boot (registration may block until the link is up). The
+	  stack is static and stays reserved after the thread exits.
+	  Measured peak on nRF54LM20 (NCS v3.4.0): 232 B cpuapp, 140 B
+	  cpuflpr; 512 leaves room for the LOG_ERR failure paths.
 
 config IPC_CHANNEL_THREAD_PRIORITY
 	int "IPC channel open thread priority"
