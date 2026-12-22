@@ -1,0 +1,6 @@
+# Zephyr module descriptor for the BLE log stream. Add this folder to
+# ZEPHYR_EXTRA_MODULES and set CONFIG_BLE_LOG=y to use it in any app.
+name: ble_log
+build:
+  cmake: .
+  kconfig: Kconfig

@@ -1,0 +1,55 @@
+# ble_log module options: the log stream on/off switch, its buffer size, the
+# optional pause during MCUmgr image upload, and the blelog shell commands.
+
+config BLE_LOG
+	bool "Stream log output over a custom GATT notify service"
+	depends on BT_PERIPHERAL && LOG && !LOG_MODE_MINIMAL
+	select RING_BUFFER
+	help
+	  Adds a GATT service with one notify characteristic that carries
+	  formatted log lines (INF and above) to every subscribed link.
+	  Starts itself at boot; the app calls nothing. Uses its own UUIDs,
+	  so it can sit next to the NUS shell.
+
+if BLE_LOG
+
+config BLE_LOG_RING_SIZE
+	int "Log stream buffer size (bytes)"
+	default 2048
+	help
+	  Bytes queued between the log thread and the notify sender. When the
+	  link is slower than logging, new bytes are dropped and counted.
+
+config BLE_LOG_DFU_PAUSE
+	bool "Pause the log stream during MCUmgr image upload"
+	default y
+	depends on MCUMGR_GRP_IMG
+	select MCUMGR_MGMT_NOTIFICATION_HOOKS
+	select MCUMGR_GRP_IMG_STATUS_HOOKS
+	help
+	  Log notifies share the link with SMP and slow uploads down a lot
+	  (13 kB/s to ~4 kB/s on a phone). While an upload runs, log lines
+	  are dropped and counted instead of sent.
+
+config BLE_LOG_DFU_IDLE_TIMEOUT_MS
+	int "Resume the log stream after this long without upload chunks (ms)"
+	default 5000
+	depends on BLE_LOG_DFU_PAUSE
+	help
+	  A peer that disappears mid-upload sends no "stopped" event, so the
+	  pause also ends after this much time with no chunk written.
+
+config BLE_LOG_SHELL
+	bool "blelog shell commands (status, ping, flood, reset)"
+	default y
+	depends on SHELL
+
+config BLE_LOG_INIT_PRIORITY
+	int "Init priority (APPLICATION level)"
+	default APPLICATION_INIT_PRIORITY
+
+module = BLE_LOG
+module-str = BLE log stream
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # BLE_LOG

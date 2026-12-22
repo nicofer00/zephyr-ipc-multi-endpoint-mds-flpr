@@ -1,0 +1,6 @@
+# Zephyr module descriptor for the NUS shell developer wall. Add this folder
+# to ZEPHYR_EXTRA_MODULES and set CONFIG_DEVWALL=y to use it in any app.
+name: devwall
+build:
+  cmake: .
+  kconfig: Kconfig

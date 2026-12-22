@@ -14,14 +14,29 @@ from the `VERSION` file. Format based on [Keep a Changelog](https://keepachangel
   handler with `IPC_CHANNEL_RX_DEFINE(<label>, fn)` and uses `ipc_channel_send()` /
   `ipc_channel_is_bound()`. Two handlers for one channel fail at link time.
 - `flpr_log` / `flpr_ctrl` channel nodes in the nRF54LM20 app and FLPR overlays.
+- `modules/ble_log` and `modules/devwall`: the BLE log stream and the NUS shell developer
+  wall as standalone in-repo Zephyr modules. Each folder can be copied into another app with
+  one `ZEPHYR_EXTRA_MODULES` line. Both start themselves at boot (`SYS_INIT`, before
+  `bt_enable()`, which is safe because their init only stores callbacks).
+  - `CONFIG_BLE_LOG`, `BLE_LOG_RING_SIZE`, `BLE_LOG_DFU_PAUSE` (selects the MCUmgr image
+    status hooks), `BLE_LOG_DFU_IDLE_TIMEOUT_MS`, `BLE_LOG_SHELL`.
+  - `CONFIG_DEVWALL`, `DEVWALL_LOCKED`, `DEVWALL_SIGNED`, `DEVWALL_KEY`,
+    `DEVWALL_CLAIM_WINDOW_MS`. The module holds no key; the dev key stays in `prj.conf`.
 
 ### Changed
 - `src/flpr_ipc.c` and `remote/src/main.c` only define receive handlers; no `ipc_service_*`
   setup remains in app code. Bound lines now read `IPC: <name> bound` on both cores.
 - Boot no longer blocks main for up to 6 s waiting for the FLPR endpoints to bind.
+- Devwall Kconfig renamed: `CONFIG_APP_DEVWALL` → `CONFIG_DEVWALL_LOCKED`,
+  `CONFIG_APP_DEVWALL_SIGNED` → `CONFIG_DEVWALL_SIGNED`, `CONFIG_APP_DEVWALL_KEY` →
+  `CONFIG_DEVWALL_KEY`. Update any `secrets.conf` or CI secret that sets the key.
+- `prj.conf` no longer sets `BT_GATT_AUTHORIZATION_CUSTOM` or the MCUmgr hook options; the
+  modules select them.
 
 ### Removed
 - `flpr_ipc_init()` and its call in `main()`.
+- `ble_log_init()` / `devwall_init()` calls in `ble_init()`, and `src/ble/ble_log.c` /
+  `src/ble/devwall.c` (moved into the modules).
 
 ## [1.1.0] - 2026-12-13
 

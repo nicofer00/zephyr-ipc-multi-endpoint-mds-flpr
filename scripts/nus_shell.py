@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Interactive Zephyr shell over BLE NUS (laptop side of src/ble/devwall.c).
+"""Interactive Zephyr shell over BLE NUS (laptop side of modules/devwall).
 
 Lines you type are sent to NUS RX; NUS TX notifications are printed.
-With CONFIG_APP_DEVWALL=y run "devwall unlock" (e.g. SMP shell exec) first,
+With CONFIG_DEVWALL_LOCKED=y run "devwall unlock" (e.g. SMP shell exec) first,
 then press Enter here within 60 s to claim the shell.
 
   python scripts/nus_shell.py [--name Nordic_Memfault | --addr AA:BB:..]

@@ -1,13 +1,14 @@
 /*
- * NUS shell binding and the developer wall.
- *  - The NUS shell is bound to exactly one connection; NUS writes from any
- *    other link are rejected by GATT write authorization.
- *  - With CONFIG_APP_DEVWALL the shell stays locked until "devwall unlock"
- *    (e.g. via the SMP shell) opens a claim window. With
- *    CONFIG_APP_DEVWALL_SIGNED the unlock needs an HMAC over a one-time nonce.
+ * devwall module: NUS shell binding and the developer wall.
+ *
+ * - The NUS shell is bound to exactly one connection; NUS writes from any
+ *   other link are rejected by GATT write authorization.
+ * - With CONFIG_DEVWALL_LOCKED the shell stays locked until "devwall unlock"
+ *   (e.g. via the SMP shell) opens a claim window. With CONFIG_DEVWALL_SIGNED
+ *   the unlock needs an HMAC over a one-time nonce.
+ * - Starts itself at boot (SYS_INIT); the app calls nothing.
  */
-#include "ble_internal.h"
-
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -18,16 +19,14 @@
 #include <zephyr/sys/util.h>
 #include <string.h>
 
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
+#if defined(CONFIG_DEVWALL_SIGNED)
 #include <psa/crypto.h>
 #endif
 
 #include <bluetooth/services/nus.h>
 #include <shell/shell_bt_nus.h>
 
-LOG_MODULE_REGISTER(devwall, LOG_LEVEL_INF);
-
-#define DEVWALL_CLAIM_WINDOW_MS 60000
+LOG_MODULE_REGISTER(devwall, CONFIG_DEVWALL_LOG_LEVEL);
 
 /* ------------------------------------------------------------------------ */
 /* NUS binding                                                               */
@@ -64,12 +63,12 @@ static bool write_authorize(struct bt_conn *conn, const struct bt_gatt_attr *att
 	if (nus_conn == conn) {
 		ok = true;
 	} else if (nus_conn == NULL && claim_open() &&
-		   (!IS_ENABLED(CONFIG_APP_DEVWALL) || bt_conn_get_security(conn) >= BT_SECURITY_L2)) {
+		   (!IS_ENABLED(CONFIG_DEVWALL_LOCKED) || bt_conn_get_security(conn) >= BT_SECURITY_L2)) {
 		/* With the wall on, only an encrypted (bonded) link may claim. */
 		/* First NUS write while the wall is open claims the shell. */
 		nus_conn = bt_conn_ref(conn);
 		shell_bt_nus_enable(conn);
-		if (IS_ENABLED(CONFIG_APP_DEVWALL)) {
+		if (IS_ENABLED(CONFIG_DEVWALL_LOCKED)) {
 			claim_until = 0;
 		}
 		LOG_INF("NUS shell bound to conn %p", (void *)conn);
@@ -93,7 +92,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	k_mutex_lock(&nus_lock, K_FOREVER);
 	if (conn == nus_conn) {
 		nus_unbind_locked();
-		if (!IS_ENABLED(CONFIG_APP_DEVWALL)) {
+		if (!IS_ENABLED(CONFIG_DEVWALL_LOCKED)) {
 			claim_until = INT64_MAX;
 		}
 		LOG_INF("NUS shell unbound (disconnect)");
@@ -105,14 +104,18 @@ BT_CONN_CB_DEFINE(devwall_conn_cb) = {
 	.disconnected = disconnected,
 };
 
-int devwall_init(void)
+/* Safe before bt_enable(): NUS init, the shell instance and the GATT
+ * authorization hook only store callbacks.
+ */
+static int devwall_init(void)
 {
 	int err;
 
-	claim_until = IS_ENABLED(CONFIG_APP_DEVWALL) ? 0 : INT64_MAX;
+	claim_until = IS_ENABLED(CONFIG_DEVWALL_LOCKED) ? 0 : INT64_MAX;
 
 	err = shell_bt_nus_init();
 	if (err) {
+		LOG_ERR("NUS shell init failed (%d)", err);
 		return err;
 	}
 	/* Start the NUS shell instance unbound so its transport handler exists
@@ -120,14 +123,20 @@ int devwall_init(void)
 	 */
 	shell_bt_nus_enable(NULL);
 
-	return bt_gatt_authorization_cb_register(&gatt_auth_cb);
+	err = bt_gatt_authorization_cb_register(&gatt_auth_cb);
+	if (err) {
+		LOG_ERR("GATT authorization hook failed (%d)", err);
+	}
+	return err;
 }
+
+SYS_INIT(devwall_init, APPLICATION, CONFIG_DEVWALL_INIT_PRIORITY);
 
 /* ------------------------------------------------------------------------ */
 /* devwall commands                                                          */
 /* ------------------------------------------------------------------------ */
 
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
+#if defined(CONFIG_DEVWALL_SIGNED)
 /* Challenge-response: unlock needs HMAC-SHA256(key, nonce) for the last
  * "devwall challenge" nonce. Each nonce is single use.
  */
@@ -160,7 +169,7 @@ static bool unlock_mac_ok(const char *mac_hex)
 	}
 	wall_nonce_valid = false;
 
-	if (hex2bin(CONFIG_APP_DEVWALL_KEY, strlen(CONFIG_APP_DEVWALL_KEY), key, sizeof(key)) !=
+	if (hex2bin(CONFIG_DEVWALL_KEY, strlen(CONFIG_DEVWALL_KEY), key, sizeof(key)) !=
 		    sizeof(key) ||
 	    hex2bin(mac_hex, strlen(mac_hex), mac, sizeof(mac)) != sizeof(mac) ||
 	    psa_crypto_init() != PSA_SUCCESS) {
@@ -182,21 +191,21 @@ static bool unlock_mac_ok(const char *mac_hex)
 
 	return st == PSA_SUCCESS;
 }
-#endif /* CONFIG_APP_DEVWALL_SIGNED */
+#endif /* CONFIG_DEVWALL_SIGNED */
 
 static int cmd_devwall_unlock(const struct shell *sh, size_t argc, char **argv)
 {
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
+#if defined(CONFIG_DEVWALL_SIGNED)
 	if (argc < 2 || !unlock_mac_ok(argv[1])) {
 		shell_error(sh, "denied: run 'devwall challenge', then 'devwall unlock <hmac>'");
 		return -EACCES;
 	}
 #endif
 	k_mutex_lock(&nus_lock, K_FOREVER);
-	claim_until = k_uptime_get() + DEVWALL_CLAIM_WINDOW_MS;
+	claim_until = k_uptime_get() + CONFIG_DEVWALL_CLAIM_WINDOW_MS;
 	k_mutex_unlock(&nus_lock);
 	shell_print(sh, "NUS shell claim open for %d s: first NUS write binds it",
-		    DEVWALL_CLAIM_WINDOW_MS / 1000);
+		    CONFIG_DEVWALL_CLAIM_WINDOW_MS / 1000);
 	return 0;
 }
 
@@ -214,14 +223,14 @@ static int cmd_devwall_status(const struct shell *sh, size_t argc, char **argv)
 {
 	k_mutex_lock(&nus_lock, K_FOREVER);
 	shell_print(sh, "wall:%s bound:%s claim:%s",
-		    IS_ENABLED(CONFIG_APP_DEVWALL) ? "on" : "off", nus_conn ? "yes" : "no",
+		    IS_ENABLED(CONFIG_DEVWALL_LOCKED) ? "on" : "off", nus_conn ? "yes" : "no",
 		    claim_open() ? "open" : "closed");
 	k_mutex_unlock(&nus_lock);
 	return 0;
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(devwall_cmds,
-#if defined(CONFIG_APP_DEVWALL_SIGNED)
+#if defined(CONFIG_DEVWALL_SIGNED)
 	SHELL_CMD(challenge, NULL, "Print a one-time nonce for unlock", cmd_devwall_challenge),
 	SHELL_CMD_ARG(unlock, NULL, "<hmac-sha256 hex>: open a NUS shell claim window",
 		      cmd_devwall_unlock, 2, 0),
