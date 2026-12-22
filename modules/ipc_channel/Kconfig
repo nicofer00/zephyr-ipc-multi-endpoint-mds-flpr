@@ -1,0 +1,33 @@
+config IPC_CHANNEL
+	bool "Devicetree IPC channels"
+	default y
+	depends on DT_HAS_APP_IPC_CHANNEL_ENABLED
+	depends on IPC_SERVICE
+	help
+	  Opens the IPC instance and registers one endpoint per
+	  "app,ipc-channel" node after boot, from a short-lived thread.
+
+if IPC_CHANNEL
+
+config IPC_CHANNEL_INIT_PRIORITY
+	int "IPC channel init priority"
+	default 50
+	help
+	  Must be above IPC_SERVICE_REG_BACKEND_PRIORITY (46).
+
+config IPC_CHANNEL_THREAD_STACK_SIZE
+	int "IPC channel open thread stack size"
+	default 1024
+	help
+	  Thread that opens the IPC instance and registers the endpoints
+	  after boot (registration may block until the link is up).
+
+config IPC_CHANNEL_THREAD_PRIORITY
+	int "IPC channel open thread priority"
+	default 0
+
+module = IPC_CHANNEL
+module-str = IPC channel
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # IPC_CHANNEL

@@ -1,0 +1,19 @@
+description: |
+  One ipc_service endpoint opened and registered at boot by the
+  ipc_channel driver. App code attaches a receive handler with
+  IPC_CHANNEL_RX_DEFINE(<node label>, fn).
+
+compatible: "app,ipc-channel"
+
+properties:
+  ipc:
+    type: phandle
+    required: true
+    description: IPC service instance (e.g. &ipc0).
+  ept-name:
+    type: string
+    required: true
+    description: Endpoint name; must match the peer core's node.
+  log-bound:
+    type: boolean
+    description: 'printk "IPC: <ept-name> bound" when the endpoint binds.'

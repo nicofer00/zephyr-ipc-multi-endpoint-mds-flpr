@@ -1,6 +1,5 @@
 #include "ble.h"
 #include "buttons.h"
-#include "flpr_ipc.h"
 #include "sleep_shell.h"
 
 #include <zephyr/kernel.h>
@@ -57,11 +56,6 @@ int main(void)
 	err = ble_init();
 	if (err) {
 		printk("BLE init failed (err %d), continuing without Bluetooth\n", err);
-	}
-
-	err = flpr_ipc_init();
-	if (err) {
-		printk("FLPR IPC init failed (err %d), continuing without FLPR\n", err);
 	}
 
 	for (;;) {

@@ -3,51 +3,31 @@
 #include <string.h>
 
 #include <zephyr/device.h>
-#include <zephyr/ipc/ipc_service.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+
+#include <ipc_channel/ipc_channel.h>
 
 #define STACKSIZE 2048
 #define PRIORITY  K_PRIO_PREEMPT(2)
 
-static const struct device *ipc0_dev;
-static struct ipc_ept ept_log;
-static struct ipc_ept ept_ctrl;
+/* Endpoints come from devicetree ("app,ipc-channel"), opened at boot. */
+static const struct device *const ch_log = DEVICE_DT_GET(DT_NODELABEL(flpr_log));
+static const struct device *const ch_ctrl = DEVICE_DT_GET(DT_NODELABEL(flpr_ctrl));
 
-static K_SEM_DEFINE(log_bound_sem, 0, 1);
-static K_SEM_DEFINE(ctrl_bound_sem, 0, 1);
-
-static volatile bool log_bound;
-static volatile bool ctrl_bound;
 static uint32_t heartbeat;
 
 int flpr_remote_send_log(const char *text, size_t len)
 {
-	if (!log_bound || text == NULL || len == 0) {
-		return -ENOTCONN;
+	if (text == NULL || len == 0) {
+		return -EINVAL;
 	}
 
 	if (len > FLPR_LOG_MAX_LEN) {
 		len = FLPR_LOG_MAX_LEN;
 	}
 
-	return ipc_service_send(&ept_log, text, len);
-}
-
-static void ept_log_bound(void *priv)
-{
-	ARG_UNUSED(priv);
-	log_bound = true;
-	k_sem_give(&log_bound_sem);
-	printk("REMOTE: flpr_log bound\n");
-}
-
-static void ept_ctrl_bound(void *priv)
-{
-	ARG_UNUSED(priv);
-	ctrl_bound = true;
-	k_sem_give(&ctrl_bound_sem);
-	printk("REMOTE: flpr_ctrl bound\n");
+	return ipc_channel_send(ch_log, text, len);
 }
 
 static int send_ctrl(uint8_t opcode, uint8_t seq, const void *payload, uint16_t payload_len)
@@ -55,9 +35,6 @@ static int send_ctrl(uint8_t opcode, uint8_t seq, const void *payload, uint16_t 
 	uint8_t buf[sizeof(struct flpr_ctrl_hdr) + sizeof(struct flpr_stats) + FLPR_LOG_MAX_LEN];
 	struct flpr_ctrl_hdr *hdr = (struct flpr_ctrl_hdr *)buf;
 
-	if (!ctrl_bound) {
-		return -ENOTCONN;
-	}
 	if (payload_len > (sizeof(buf) - sizeof(*hdr))) {
 		return -EINVAL;
 	}
@@ -69,7 +46,7 @@ static int send_ctrl(uint8_t opcode, uint8_t seq, const void *payload, uint16_t 
 		memcpy(buf + sizeof(*hdr), payload, payload_len);
 	}
 
-	return ipc_service_send(&ept_ctrl, buf, sizeof(*hdr) + payload_len);
+	return ipc_channel_send(ch_ctrl, buf, sizeof(*hdr) + payload_len);
 }
 
 static int send_log_line(const char *text)
@@ -88,18 +65,9 @@ static void send_stats(void)
 	(void)send_ctrl(FLPR_CTRL_OPCODE_STATS, 0, &stats, sizeof(stats));
 }
 
-static void ept_log_recv(const void *data, size_t len, void *priv)
+static void ctrl_rx(const void *data, size_t len)
 {
-	ARG_UNUSED(data);
-	ARG_UNUSED(len);
-	ARG_UNUSED(priv);
-}
-
-static void ept_ctrl_recv(const void *data, size_t len, void *priv)
-{
-	ARG_UNUSED(priv);
-
-	if (data == NULL || len < sizeof(struct flpr_ctrl_hdr)) {
+	if (len < sizeof(struct flpr_ctrl_hdr)) {
 		return;
 	}
 
@@ -133,21 +101,7 @@ static void ept_ctrl_recv(const void *data, size_t len, void *priv)
 	}
 }
 
-static struct ipc_ept_cfg ept_log_cfg = {
-	.name = FLPR_IPC_EPT_LOG_NAME,
-	.cb = {
-		.bound = ept_log_bound,
-		.received = ept_log_recv,
-	},
-};
-
-static struct ipc_ept_cfg ept_ctrl_cfg = {
-	.name = FLPR_IPC_EPT_CTRL_NAME,
-	.cb = {
-		.bound = ept_ctrl_bound,
-		.received = ept_ctrl_recv,
-	},
-};
+IPC_CHANNEL_RX_DEFINE(flpr_ctrl, ctrl_rx);
 
 static void heartbeat_entry(void *a, void *b, void *c)
 {
@@ -156,10 +110,10 @@ static void heartbeat_entry(void *a, void *b, void *c)
 	ARG_UNUSED(c);
 
 	while (1) {
-		if (ctrl_bound) {
+		if (ipc_channel_is_bound(ch_ctrl)) {
 			send_stats();
 		}
-		if (log_bound) {
+		if (ipc_channel_is_bound(ch_log)) {
 			char msg[48];
 
 			snprintk(msg, sizeof(msg), "FLPR heartbeat %u", heartbeat);
@@ -174,37 +128,6 @@ K_THREAD_DEFINE(hb_tid, STACKSIZE, heartbeat_entry, NULL, NULL, NULL, PRIORITY, 
 
 int main(void)
 {
-	int ret;
-
 	printk("FLPR remote IPC stub starting\n");
-
-	ipc0_dev = DEVICE_DT_GET(DT_NODELABEL(ipc0));
-	if (!device_is_ready(ipc0_dev)) {
-		printk("ipc0 not ready\n");
-		return 0;
-	}
-
-	ret = ipc_service_open_instance(ipc0_dev);
-	if (ret < 0 && ret != -EALREADY) {
-		printk("open_instance failed (%d)\n", ret);
-		return 0;
-	}
-
-	ret = ipc_service_register_endpoint(ipc0_dev, &ept_log, &ept_log_cfg);
-	if (ret < 0) {
-		printk("register flpr_log failed (%d)\n", ret);
-		return 0;
-	}
-
-	ret = ipc_service_register_endpoint(ipc0_dev, &ept_ctrl, &ept_ctrl_cfg);
-	if (ret < 0) {
-		printk("register flpr_ctrl failed (%d)\n", ret);
-		return 0;
-	}
-
-	(void)k_sem_take(&log_bound_sem, K_FOREVER);
-	(void)k_sem_take(&ctrl_bound_sem, K_FOREVER);
-	printk("FLPR endpoints bound\n");
-
 	return 0;
 }

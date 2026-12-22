@@ -5,29 +5,27 @@
 
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/ipc/ipc_service.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
+
+#include <ipc_channel/ipc_channel.h>
 
 #include <memfault/metrics/metrics.h>
 
 LOG_MODULE_REGISTER(flpr_ipc, CONFIG_LOG_DEFAULT_LEVEL);
 
-static const struct device *ipc0_dev;
-static struct ipc_ept ept_log;
-static struct ipc_ept ept_ctrl;
+/* Endpoints come from devicetree ("app,ipc-channel"); the ipc_channel driver
+ * opens and registers them at boot. This file only handles their traffic.
+ */
+static const struct device *const ch_log = DEVICE_DT_GET(DT_NODELABEL(flpr_log));
+static const struct device *const ch_ctrl = DEVICE_DT_GET(DT_NODELABEL(flpr_ctrl));
+static const struct device *const cdc1_dev = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(cdc_acm_uart1));
 
-static K_SEM_DEFINE(log_bound_sem, 0, 1);
-static K_SEM_DEFINE(ctrl_bound_sem, 0, 1);
 static K_SEM_DEFINE(pong_sem, 0, 1);
 
-static volatile bool log_bound;
-static volatile bool ctrl_bound;
 static volatile bool echo_enabled;
 static volatile uint8_t last_pong_seq;
-
-static const struct device *cdc1_dev;
 
 static void maybe_write_cdc1(const void *data, size_t len)
 {
@@ -42,30 +40,8 @@ static void maybe_write_cdc1(const void *data, size_t len)
 	}
 }
 
-static void ept_log_bound(void *priv)
+static void log_rx(const void *data, size_t len)
 {
-	ARG_UNUSED(priv);
-	log_bound = true;
-	k_sem_give(&log_bound_sem);
-	printk("FLPR IPC: flpr_log bound\n");
-}
-
-static void ept_ctrl_bound(void *priv)
-{
-	ARG_UNUSED(priv);
-	ctrl_bound = true;
-	k_sem_give(&ctrl_bound_sem);
-	printk("FLPR IPC: flpr_ctrl bound\n");
-}
-
-static void ept_log_recv(const void *data, size_t len, void *priv)
-{
-	ARG_UNUSED(priv);
-
-	if (len == 0 || data == NULL) {
-		return;
-	}
-
 	maybe_write_cdc1(data, len);
 	/* Windows CDC hosts expect CRLF; LF-only leaves the cursor mid-line. */
 	maybe_write_cdc1("\r\n", 2);
@@ -100,11 +76,9 @@ static void handle_stats(const struct flpr_stats *stats)
 	}
 }
 
-static void ept_ctrl_recv(const void *data, size_t len, void *priv)
+static void ctrl_rx(const void *data, size_t len)
 {
-	ARG_UNUSED(priv);
-
-	if (data == NULL || len < sizeof(struct flpr_ctrl_hdr)) {
+	if (len < sizeof(struct flpr_ctrl_hdr)) {
 		return;
 	}
 
@@ -140,30 +114,13 @@ static void ept_ctrl_recv(const void *data, size_t len, void *priv)
 	}
 }
 
-static struct ipc_ept_cfg ept_log_cfg = {
-	.name = FLPR_IPC_EPT_LOG_NAME,
-	.cb = {
-		.bound = ept_log_bound,
-		.received = ept_log_recv,
-	},
-};
-
-static struct ipc_ept_cfg ept_ctrl_cfg = {
-	.name = FLPR_IPC_EPT_CTRL_NAME,
-	.cb = {
-		.bound = ept_ctrl_bound,
-		.received = ept_ctrl_recv,
-	},
-};
+IPC_CHANNEL_RX_DEFINE(flpr_log, log_rx);
+IPC_CHANNEL_RX_DEFINE(flpr_ctrl, ctrl_rx);
 
 static int send_ctrl(uint8_t opcode, uint8_t seq, const void *payload, uint16_t payload_len)
 {
 	uint8_t buf[sizeof(struct flpr_ctrl_hdr) + FLPR_LOG_MAX_LEN];
 	struct flpr_ctrl_hdr *hdr = (struct flpr_ctrl_hdr *)buf;
-
-	if (!ctrl_bound) {
-		return -ENOTCONN;
-	}
 
 	if (payload_len > FLPR_LOG_MAX_LEN) {
 		return -EINVAL;
@@ -177,57 +134,17 @@ static int send_ctrl(uint8_t opcode, uint8_t seq, const void *payload, uint16_t 
 		memcpy(buf + sizeof(*hdr), payload, payload_len);
 	}
 
-	return ipc_service_send(&ept_ctrl, buf, sizeof(*hdr) + payload_len);
-}
-
-int flpr_ipc_init(void)
-{
-	int ret;
-
-#if DT_NODE_EXISTS(DT_NODELABEL(cdc_acm_uart1))
-	cdc1_dev = DEVICE_DT_GET(DT_NODELABEL(cdc_acm_uart1));
-#endif
-
-	ipc0_dev = DEVICE_DT_GET(DT_NODELABEL(ipc0));
-	if (!device_is_ready(ipc0_dev)) {
-		printk("FLPR IPC: ipc0 not ready\n");
-		return -ENODEV;
-	}
-
-	ret = ipc_service_open_instance(ipc0_dev);
-	if (ret < 0 && ret != -EALREADY) {
-		printk("FLPR IPC: open failed (%d)\n", ret);
-		return ret;
-	}
-
-	ret = ipc_service_register_endpoint(ipc0_dev, &ept_log, &ept_log_cfg);
-	if (ret < 0) {
-		printk("FLPR IPC: register flpr_log failed (%d)\n", ret);
-		return ret;
-	}
-
-	ret = ipc_service_register_endpoint(ipc0_dev, &ept_ctrl, &ept_ctrl_cfg);
-	if (ret < 0) {
-		printk("FLPR IPC: register flpr_ctrl failed (%d)\n", ret);
-		return ret;
-	}
-
-	/* Do not block forever; FLPR may bind slightly later. */
-	(void)k_sem_take(&log_bound_sem, K_MSEC(3000));
-	(void)k_sem_take(&ctrl_bound_sem, K_MSEC(3000));
-
-	printk("FLPR IPC: init done (log_bound=%d ctrl_bound=%d)\n", log_bound, ctrl_bound);
-	return 0;
+	return ipc_channel_send(ch_ctrl, buf, sizeof(*hdr) + payload_len);
 }
 
 bool flpr_ipc_log_bound(void)
 {
-	return log_bound;
+	return ipc_channel_is_bound(ch_log);
 }
 
 bool flpr_ipc_ctrl_bound(void)
 {
-	return ctrl_bound;
+	return ipc_channel_is_bound(ch_ctrl);
 }
 
 int flpr_ipc_send_ping(void)

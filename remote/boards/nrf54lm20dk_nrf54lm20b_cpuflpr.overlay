@@ -25,6 +25,20 @@
 			status = "okay";
 		};
 	};
+
+	flpr_log: ipc-channel-flpr-log {
+		compatible = "app,ipc-channel";
+		ipc = <&ipc0>;
+		ept-name = "flpr_log";
+		log-bound;
+	};
+
+	flpr_ctrl: ipc-channel-flpr-ctrl {
+		compatible = "app,ipc-channel";
+		ipc = <&ipc0>;
+		ept-name = "flpr_ctrl";
+		log-bound;
+	};
 };
 
 &cpuflpr_vevif_rx {
