@@ -1,3 +1,5 @@
+# Devicetree binding for the ipc_channel driver: one node = one ipc_service
+# endpoint (ipc instance phandle + endpoint name, optional bound log).
 description: |
   One ipc_service endpoint opened and registered at boot by the
   ipc_channel driver. App code attaches a receive handler with

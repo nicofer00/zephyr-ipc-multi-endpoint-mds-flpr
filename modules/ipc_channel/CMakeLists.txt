@@ -1,3 +1,6 @@
+# ipc_channel module build: exports include/ to every image that pulls in the
+# module, and compiles the driver plus its linker snippet only when
+# CONFIG_IPC_CHANNEL is on (i.e. the image has an "app,ipc-channel" node).
 zephyr_include_directories(include)
 
 if(CONFIG_IPC_CHANNEL)

@@ -1,9 +1,12 @@
 #ifndef IPC_CHANNEL_H_
 #define IPC_CHANNEL_H_
 
-/* Devicetree IPC channels: each "app,ipc-channel" node is one ipc_service
+/* Public API of the ipc_channel driver.
+ *
+ * Devicetree IPC channels: each "app,ipc-channel" node is one ipc_service
  * endpoint, opened and registered by the kernel at boot. App code only
- * attaches a receive handler and sends.
+ * attaches a receive handler (IPC_CHANNEL_RX_DEFINE), sends with
+ * ipc_channel_send() and checks the link with ipc_channel_is_bound().
  */
 
 #include <stdbool.h>

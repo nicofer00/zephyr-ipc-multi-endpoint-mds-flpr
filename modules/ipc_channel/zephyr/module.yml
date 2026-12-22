@@ -1,3 +1,6 @@
+# Zephyr module descriptor for the in-repo ipc_channel driver. Listed in
+# ZEPHYR_EXTRA_MODULES by both the app and remote CMakeLists.txt; dts_root
+# makes the app,ipc-channel binding and the "app" vendor prefix visible.
 name: ipc_channel
 build:
   cmake: .

@@ -1,3 +1,14 @@
+/*
+ * ipc_channel driver: one Zephyr device per "app,ipc-channel" devicetree node.
+ *
+ * - Device init (POST_KERNEL) attaches the handler the app registered with
+ *   IPC_CHANNEL_RX_DEFINE(); it does not touch the IPC link.
+ * - A short-lived thread then opens each node's ipc_service instance and
+ *   registers its endpoint, so the app never calls ipc_service itself.
+ * - The bound callback sets the channel's bound flag and, with the
+ *   log-bound property, prints "IPC: <ept-name> bound".
+ * - ipc_channel_send() and ipc_channel_is_bound() are the runtime API.
+ */
 #define DT_DRV_COMPAT app_ipc_channel
 
 #include <ipc_channel/ipc_channel.h>
