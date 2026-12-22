@@ -1,0 +1,3 @@
+# Vendor prefixes for this repo's bindings. "app" marks devices defined by
+# this application, so compatibles like "app,ipc-channel" pass dtc checks.
+app	Application-local devices (this repository)

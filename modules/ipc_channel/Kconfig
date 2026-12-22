@@ -1,0 +1,38 @@
+# ipc_channel module options: on/off (follows the devicetree), device init
+# priority, and the stack/priority of the thread that opens the channels.
+config IPC_CHANNEL
+	bool "Devicetree IPC channels"
+	default y
+	depends on DT_HAS_APP_IPC_CHANNEL_ENABLED
+	depends on IPC_SERVICE
+	help
+	  Opens the IPC instance and registers one endpoint per
+	  "app,ipc-channel" node after boot, from a short-lived thread.
+
+if IPC_CHANNEL
+
+config IPC_CHANNEL_INIT_PRIORITY
+	int "IPC channel init priority"
+	default 50
+	help
+	  Must be above IPC_SERVICE_REG_BACKEND_PRIORITY (46).
+
+config IPC_CHANNEL_THREAD_STACK_SIZE
+	int "IPC channel open thread stack size"
+	default 512
+	help
+	  Thread that opens the IPC instance and registers the endpoints
+	  after boot (registration may block until the link is up). The
+	  stack is static and stays reserved after the thread exits.
+	  Measured peak on nRF54LM20 (NCS v3.4.0): 232 B cpuapp, 140 B
+	  cpuflpr; 512 leaves room for the LOG_ERR failure paths.
+
+config IPC_CHANNEL_THREAD_PRIORITY
+	int "IPC channel open thread priority"
+	default 0
+
+module = IPC_CHANNEL
+module-str = IPC channel
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # IPC_CHANNEL

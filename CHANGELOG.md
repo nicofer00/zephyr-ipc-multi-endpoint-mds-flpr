@@ -3,6 +3,26 @@
 All notable changes to this firmware. Versions are the MCUboot image versions
 from the `VERSION` file. Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- `app,ipc-channel` devicetree driver (`modules/ipc_channel`, an in-repo Zephyr module used by
+  the app and FLPR images). Each channel node (`ipc = <&ipc0>`, `ept-name`, optional
+  `log-bound`) is opened and registered right after boot by a short-lived driver thread (the
+  icmsg-me initiator blocks in `register_endpoint()` until the link is up, which hangs boot if
+  done in POST_KERNEL init). App code attaches a receive
+  handler with `IPC_CHANNEL_RX_DEFINE(<label>, fn)` and uses `ipc_channel_send()` /
+  `ipc_channel_is_bound()`. Two handlers for one channel fail at link time.
+- `flpr_log` / `flpr_ctrl` channel nodes in the nRF54LM20 app and FLPR overlays.
+
+### Changed
+- `src/flpr_ipc.c` and `remote/src/main.c` only define receive handlers; no `ipc_service_*`
+  setup remains in app code. Bound lines now read `IPC: <name> bound` on both cores.
+- Boot no longer blocks main for up to 6 s waiting for the FLPR endpoints to bind.
+
+### Removed
+- `flpr_ipc_init()` and its call in `main()`.
+
 ## [1.1.0] - 2026-12-13
 
 Board: nRF54LM20 DK (`nrf54lm20dk/nrf54lm20b/cpuapp` + FLPR), NCS v3.4.0.

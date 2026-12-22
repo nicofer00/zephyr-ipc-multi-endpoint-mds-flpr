@@ -8,8 +8,6 @@
 extern "C" {
 #endif
 
-int flpr_ipc_init(void);
-
 bool flpr_ipc_log_bound(void);
 bool flpr_ipc_ctrl_bound(void);
 
