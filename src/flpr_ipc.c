@@ -42,9 +42,8 @@ static void maybe_write_cdc1(const void *data, size_t len)
 
 static void log_rx(const void *data, size_t len)
 {
-	maybe_write_cdc1(data, len);
-	/* Windows CDC hosts expect CRLF; LF-only leaves the cursor mid-line. */
-	maybe_write_cdc1("\r\n", 2);
+	/* SPIKE: CDC1 now carries the FLPR shell; its log backend shows FLPR logs. */
+	ARG_UNUSED(maybe_write_cdc1);
 
 	if (echo_enabled) {
 		printk("[FLPR LOG] %.*s\n", (int)len, (const char *)data);

@@ -7,6 +7,7 @@
 #include <zephyr/sys/printk.h>
 
 #include <ipc_channel/ipc_channel.h>
+#include <zephyr/shell/shell.h>
 
 #define STACKSIZE 2048
 #define PRIORITY  K_PRIO_PREEMPT(2)
@@ -131,3 +132,11 @@ int main(void)
 	printk("FLPR remote IPC stub starting\n");
 	return 0;
 }
+
+/* SPIKE: a command registered on the FLPR, run from the app's CDC1 port. */
+static int cmd_hb(const struct shell *sh, size_t argc, char **argv)
+{
+	shell_print(sh, "heartbeat=%u uptime=%u ms", heartbeat, k_uptime_get_32());
+	return 0;
+}
+SHELL_CMD_REGISTER(hb, NULL, "FLPR heartbeat count", cmd_hb);

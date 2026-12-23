@@ -26,6 +26,11 @@
 		};
 	};
 
+	/* SPIKE: NCS SHELL_IPC backend runs on this instance. */
+	chosen {
+		zephyr,shell-ipc = &ipc0;
+	};
+
 	flpr_log: ipc-channel-flpr-log {
 		compatible = "app,ipc-channel";
 		ipc = <&ipc0>;

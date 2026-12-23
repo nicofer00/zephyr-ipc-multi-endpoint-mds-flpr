@@ -55,6 +55,14 @@
 		ept-name = "flpr_ctrl";
 		log-bound;
 	};
+
+	/* SPIKE: FLPR Zephyr shell (NCS SHELL_IPC uses ept "remote shell"). */
+	flpr_shell: ipc-channel-flpr-shell {
+		compatible = "app,ipc-channel";
+		ipc = <&ipc0>;
+		ept-name = "remote shell";
+		log-bound;
+	};
 };
 
 &cpuapp_vevif_rx {
