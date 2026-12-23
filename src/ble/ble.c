@@ -262,14 +262,6 @@ int ble_init(void)
 		}
 	}
 
-	ble_log_init();
-
-	err = devwall_init();
-	if (err) {
-		/* NUS shell stays unavailable; the other services still run. */
-		printk("NUS shell / dev wall init failed (err %d)\n", err);
-	}
-
 	ble_bas_start();
 	print_identity();
 	advertising_start();

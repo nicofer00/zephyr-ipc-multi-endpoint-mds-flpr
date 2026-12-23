@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Signed developer-wall unlock over BLE SMP (CONFIG_APP_DEVWALL_SIGNED).
+"""Signed developer-wall unlock over BLE SMP (CONFIG_DEVWALL_SIGNED).
 
 1. (Windows, --passkey) pair with passkey entry so the link is authenticated;
    SMP over BLE requires it (CONFIG_MCUMGR_TRANSPORT_BT_PERM_RW_AUTHEN).
@@ -7,7 +7,7 @@
 3. SMP shell exec "devwall unlock <HMAC-SHA256(key, nonce)>"
 Then connect the laptop NUS shell (just nus) within 60 s.
 
-Key: DEVWALL_KEY env (64 hex chars), else CONFIG_APP_DEVWALL_KEY from the
+Key: DEVWALL_KEY env (64 hex chars), else CONFIG_DEVWALL_KEY from the
 build's .config. Never commit a production key.
 
   python scripts/devwall_unlock.py --ble AA:BB:CC:DD:EE:FF --passkey 123456
@@ -31,10 +31,10 @@ DOT_CONFIG = APP_DIR / "build" / APP_DIR.name / "zephyr" / ".config"
 def load_key() -> bytes:
     key_hex = os.environ.get("DEVWALL_KEY")
     if not key_hex and DOT_CONFIG.exists():
-        m = re.search(r'^CONFIG_APP_DEVWALL_KEY="([0-9a-fA-F]+)"', DOT_CONFIG.read_text(), re.M)
+        m = re.search(r'^CONFIG_DEVWALL_KEY="([0-9a-fA-F]+)"', DOT_CONFIG.read_text(), re.M)
         key_hex = m.group(1) if m else None
     if not key_hex or len(key_hex) != 64:
-        raise SystemExit("Set DEVWALL_KEY (64 hex chars) or build with CONFIG_APP_DEVWALL_KEY")
+        raise SystemExit("Set DEVWALL_KEY (64 hex chars) or build with CONFIG_DEVWALL_KEY")
     return bytes.fromhex(key_hex)
 
 

@@ -8,7 +8,7 @@ regressions, under realistic load and with the security model in place:
 | A | Phone | SMP OTA, SMP shell, MDS (Memfault), log-stream notify |
 | B | Laptop | NUS interactive shell, unlocked through the developer wall |
 
-The firmware is the `src/ble/` modules (`ble.c` core, `ble_log.c`, `devwall.c`, `ble_bas.c`) plus `src/main.c`, configured in `prj.conf` and
+The firmware is `src/ble/` (`ble.c` core, `ble_bas.c`), the `modules/ble_log` and `modules/devwall` Zephyr modules, plus `src/main.c`, configured in `prj.conf` and
 `Kconfig`. Feasibility is proven when every **Must** test below passes on both
 an Android and an iOS phone, with the laptop link up the whole time.
 
@@ -85,7 +85,7 @@ UUIDs used by the tests:
 | ID | Build | Purpose |
 |---|---|---|
 | B1 | `just build` (default `prj.conf`: wall on and signed, SMP needs a passkey) | Main build under test |
-| B2 | `just build v3.4.0 -Dzephyr-ipc-multi-endpoint-mds-flpr_CONFIG_APP_DEVWALL=n` | Open developer mode |
+| B2 | `just build v3.4.0 -Dzephyr-ipc-multi-endpoint-mds-flpr_CONFIG_DEVWALL_LOCKED=n` | Open developer mode |
 | B3 | B1 with `VERSION` bumped | OTA target image (`build/dfu/app_update.bin`) |
 | B4 | B1 with `secrets.conf` (production-style keys) | Proves the secrets override works (section 6) |
 
@@ -183,7 +183,7 @@ interval/PHY/MTU from nRF Connect, the pass/fail result, and the
 | Secret | Where it lives now | Committed? | Production handling |
 |---|---|---|---|
 | BLE passkey `CONFIG_APP_BLE_PASSKEY` | `prj.conf` (dev value `123456`) | Dev value only | `secrets.conf` (git-ignored) or CI secret. Better: a random passkey per device, printed on its label |
-| Devwall HMAC key `CONFIG_APP_DEVWALL_KEY` | `prj.conf` (dev key `00 01 … 1f`) | Dev value only | `secrets.conf` or CI secret. Better: per-device key = HMAC(master, device ID), stored in the KMU/PSA persistent key store at the factory, so one dumped device can't unlock others. Keep the master key in an HSM or vault, never in the firmware |
+| Devwall HMAC key `CONFIG_DEVWALL_KEY` | `prj.conf` (dev key `00 01 … 1f`) | Dev value only | `secrets.conf` or CI secret. Better: per-device key = HMAC(master, device ID), stored in the KMU/PSA persistent key store at the factory, so one dumped device can't unlock others. Keep the master key in an HSM or vault, never in the firmware |
 | MCUboot signing key | `bootloader/mcuboot/root-ed25519.pem` (NCS default, public) | It's the SDK's public dev key | `SB_CONFIG_BOOT_SIGNATURE_KEY_FILE` pointing at a private key from CI secrets / HSM |
 | Memfault project key `CONFIG_MEMFAULT_NCS_PROJECT_KEY` | `prj.conf` | Yes | It's an ingestion (write-only) key, and MDS hands it to any bonded client by design. Rotate it if abused; it can move to `secrets.conf` too |
 
@@ -206,7 +206,7 @@ just build v3.4.0 -Dzephyr-ipc-multi-endpoint-mds-flpr_EXTRA_CONF_FILE=secrets.c
     BLE_PASSKEY: ${{ secrets.BLE_PASSKEY }}
     DEVWALL_KEY: ${{ secrets.DEVWALL_KEY }}
   run: |
-    printf 'CONFIG_APP_BLE_PASSKEY=%s\nCONFIG_APP_DEVWALL_KEY="%s"\n' \
+    printf 'CONFIG_APP_BLE_PASSKEY=%s\nCONFIG_DEVWALL_KEY="%s"\n' \
       "$BLE_PASSKEY" "$DEVWALL_KEY" > secrets.conf
 - run: just build v3.4.0 -Dzephyr-ipc-multi-endpoint-mds-flpr_EXTRA_CONF_FILE=secrets.conf
 - name: Remove secrets

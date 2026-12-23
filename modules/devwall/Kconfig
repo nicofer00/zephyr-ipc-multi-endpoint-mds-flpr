@@ -1,0 +1,55 @@
+# devwall module options: NUS shell binding on/off, whether the shell starts
+# locked, the signed (HMAC) unlock and its key, and the claim window.
+
+config DEVWALL
+	bool "NUS shell binding and developer wall"
+	depends on SHELL_BT_NUS
+	select BT_GATT_AUTHORIZATION_CUSTOM
+	help
+	  Binds the NUS shell to exactly one connection; NUS writes from any
+	  other link are rejected by GATT write authorization. Adds the
+	  "devwall" shell commands. Starts itself at boot; the app calls
+	  nothing.
+
+if DEVWALL
+
+config DEVWALL_LOCKED
+	bool "Lock the NUS shell behind 'devwall unlock'"
+	default y
+	help
+	  The NUS shell starts locked. "devwall unlock" (for example through
+	  MCUmgr SMP shell exec) opens a claim window in which the first
+	  encrypted connection that writes NUS RX gets the shell. When unset,
+	  the first NUS writer always claims the shell (open developer mode).
+
+config DEVWALL_SIGNED
+	bool "Require an HMAC-SHA256 challenge-response for devwall unlock"
+	depends on DEVWALL_LOCKED
+	select PSA_WANT_ALG_HMAC
+	select PSA_WANT_KEY_TYPE_HMAC
+	select PSA_WANT_ALG_SHA_256
+	help
+	  "devwall challenge" prints a one-time 16-byte nonce; "devwall unlock
+	  <hex>" must carry HMAC-SHA256(DEVWALL_KEY, nonce).
+
+config DEVWALL_KEY
+	string "devwall HMAC-SHA256 key (64 hex chars)"
+	depends on DEVWALL_SIGNED
+	help
+	  SECRET. Set it from the application, never in this module. A
+	  published development key may live in the app's prj.conf; production
+	  builds must override it from an uncommitted conf file or a CI secret.
+
+config DEVWALL_CLAIM_WINDOW_MS
+	int "Claim window after unlock (ms)"
+	default 60000
+
+config DEVWALL_INIT_PRIORITY
+	int "Init priority (APPLICATION level)"
+	default APPLICATION_INIT_PRIORITY
+
+module = DEVWALL
+module-str = devwall
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # DEVWALL

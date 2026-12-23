@@ -1,9 +1,16 @@
 /*
- * Log stream: a custom GATT notify service fed by a non-autostart log backend.
- * Paused while an MCUmgr image upload runs, so DFU keeps the link.
+ * ble_log module: streams log output over a custom GATT notify service.
+ *
+ * - A non-autostart log backend formats INF+ lines into a ring buffer; the
+ *   system workqueue drains it with non-blocking notifies to every
+ *   subscribed link, so a slow link drops bytes instead of stalling logging.
+ * - With CONFIG_BLE_LOG_DFU_PAUSE the stream pauses while an MCUmgr image
+ *   upload runs, so DFU keeps the link.
+ * - Starts itself at boot (SYS_INIT); the app calls nothing.
+ * - With CONFIG_BLE_LOG_SHELL, "blelog" shell commands show stats and
+ *   generate test lines.
  */
-#include "ble_internal.h"
-
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -12,15 +19,17 @@
 #include <zephyr/logging/log_backend.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/logging/log_output.h>
+#if defined(CONFIG_BLE_LOG_DFU_PAUSE)
 #include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
 #include <zephyr/mgmt/mcumgr/grp/img_mgmt/img_mgmt_callbacks.h>
+#endif
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/sys/util.h>
 #include <stdlib.h>
 #include <string.h>
 
-LOG_MODULE_REGISTER(ble_log, LOG_LEVEL_INF);
+LOG_MODULE_REGISTER(ble_log, CONFIG_BLE_LOG_LOG_LEVEL);
 
 /* ------------------------------------------------------------------------ */
 /* Log stream service                                                        */
@@ -55,7 +64,7 @@ BT_GATT_SERVICE_DEFINE(ble_log_svc,
  * non-blocking notifies (ATT allocs from sysworkq use K_NO_WAIT), so a busy
  * link drops log bytes instead of stalling logging or SMP/DFU.
  */
-RING_BUF_DECLARE(log_ring, 2048);
+RING_BUF_DECLARE(log_ring, CONFIG_BLE_LOG_RING_SIZE);
 static struct k_spinlock log_ring_lock;
 static atomic_t log_dropped;
 static atomic_t log_sent;
@@ -162,10 +171,11 @@ static int log_line_out(uint8_t *data, size_t length, void *ctx)
  * log_paused) instead of queued. A peer that vanishes mid-upload sends no
  * STOPPED event, so the pause also ends after DFU_IDLE_TIMEOUT without chunks.
  */
-#define DFU_IDLE_TIMEOUT K_SECONDS(5)
-
 static atomic_t dfu_active;
 static atomic_t log_paused;
+
+#if defined(CONFIG_BLE_LOG_DFU_PAUSE)
+#define DFU_IDLE_TIMEOUT K_MSEC(CONFIG_BLE_LOG_DFU_IDLE_TIMEOUT_MS)
 
 static void dfu_idle_handler(struct k_work *work)
 {
@@ -209,6 +219,7 @@ static struct mgmt_callback dfu_cb = {
 		    MGMT_EVT_OP_IMG_MGMT_DFU_PENDING |
 		    MGMT_EVT_OP_IMG_MGMT_DFU_CHUNK_WRITE_COMPLETE,
 };
+#endif /* CONFIG_BLE_LOG_DFU_PAUSE */
 
 static uint8_t log_out_buf[128];
 LOG_OUTPUT_DEFINE(ble_log_output, log_line_out, log_out_buf, sizeof(log_out_buf));
@@ -268,15 +279,23 @@ static const struct log_backend_api ble_log_api = {
 /* Not autostart: autostart backends get CONFIG_LOG_RUNTIME_DEFAULT_LEVEL (WRN here). */
 LOG_BACKEND_DEFINE(ble_log_backend, ble_log_api, false);
 
-void ble_log_init(void)
+/* Safe before bt_enable(): both calls only link static structures. */
+static int ble_log_init(void)
 {
+#if defined(CONFIG_BLE_LOG_DFU_PAUSE)
 	mgmt_callback_register(&dfu_cb);
+#endif
 	log_backend_enable(&ble_log_backend, NULL, LOG_LEVEL_INF);
+	return 0;
 }
+
+SYS_INIT(ble_log_init, APPLICATION, CONFIG_BLE_LOG_INIT_PRIORITY);
 
 /* ------------------------------------------------------------------------ */
 /* blelog commands                                                           */
 /* ------------------------------------------------------------------------ */
+
+#if defined(CONFIG_BLE_LOG_SHELL)
 
 static int cmd_blelog_ping(const struct shell *sh, size_t argc, char **argv)
 {
@@ -345,3 +364,4 @@ SHELL_STATIC_SUBCMD_SET_CREATE(blelog_cmds,
 	SHELL_CMD(status, NULL, "Log stream stats", cmd_blelog_status),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(blelog, &blelog_cmds, "BLE log stream", NULL);
+#endif /* CONFIG_BLE_LOG_SHELL */
